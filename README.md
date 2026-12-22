@@ -38,32 +38,3 @@ jobs holding the write token never run it.
 
 Published releases never change. Rebuilding a version creates
 `<package>-vX.Y.Z-r1`, then `-r2`, and so on.
-
-## Operating it
-
-| Task | How |
-|---|---|
-| Rebuild a release | Dispatch the package's workflow with `force`, plus `tag` for a specific version. Without `tag` it picks the version as in the first table, never older than the pin. |
-| Skip the 3-day wait | Dispatch with an explicit `tag`. |
-| Bump unpoller | Dispatch `build-unpoller.yml` with the upstream `tag`. |
-| Release changed unpoller patches | Dispatch `build-unpoller.yml` with `force`. |
-| Verify a download | `gh attestation verify <file> -R 1Jo1/nix-builder` (only releases published while this repo is public). |
-| Re-pin by hand, if `commit-pin` could not push | `GITHUB_TOKEN=… bun scripts/nix-pin-release.ts <release-tag>`, then commit `nix/<package>/release.json`. |
-| Update flake inputs | `nix flake update`, then let `nix.yml` validate. |
-
-## Layout
-
-| Path | Purpose |
-|---|---|
-| `.github/workflows/build-binary.yml` | Builds omp. |
-| `.github/workflows/build-workmux.yml` | Builds workmux (static musl, via `cross`). |
-| `.github/workflows/build-unpoller.yml` | Builds unpoller (static, patched). |
-| `.github/workflows/release-check.yml` | Shared `check` stage. |
-| `.github/workflows/release-publish.yml` | Shared `publish`, `validate` and `commit-pin` stages. |
-| `.github/workflows/nix.yml` | Evaluates the flake; builds and smoke-tests all three packages. |
-| `.github/workflows/lint.yml` | Runs `actionlint` and the script unit tests. |
-| `flake.nix`, `flake.lock`, `nix/` | The flake: packages, apps, modules, overlay. |
-| `nix/<package>/release.json` | The pin: release repo, tag, version, asset ids and hashes. |
-| `patches/unpoller/` | wan3 patches for unpoller and its vendored unifi library. |
-| `scripts/nix-pin-release.ts` | Generates a pin from a release's `SHA256SUMS.txt`. |
-| `scripts/fix-dt-verdef.ts` | Repairs `DT_VERDEF` after patchelf; used by `nix/omp/package-bin.nix`. |
