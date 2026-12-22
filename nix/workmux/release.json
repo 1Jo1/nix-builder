@@ -3,11 +3,11 @@
 	"version": "0.1.290",
 	"assets": {
 		"LICENSE": {
-			"id": 918424502,
+			"id": 921155753,
 			"hash": "sha256-eofeVdfLhKXwF9ttqaWOSnu6VjJT6agho4S7KQD8zfM="
 		},
 		"workmux-linux-x64": {
-			"id": 918424499,
+			"id": 921155746,
 			"hash": "sha256-GMqwkC9DlYp6bSQ9JDvHzCrOBEZseVrMZweI6qhAdzw="
 		}
 	}
