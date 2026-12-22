@@ -2,17 +2,17 @@ name: Build unpoller binary
 
 # Builds, publishes and pins a static unpoller-linux-x64 (unpoller/unpoller
 # plus the wan3 patches in patches/unpoller) as fork releases
-# `unpoller-vX.Y.Z`. `check` (release-check.yml) resolves the tag and commit.
-# `build` below runs upstream code with a read-only token: it applies the
-# patches, builds, smokes, and uploads the binary + LICENSE as the
-# `release-files` artifact. `release` (release-publish.yml) publishes,
-# validates and pins it.
+# `unpoller-vX.Y.Z` (`-rN` for a rebuild). `check` (release-check.yml)
+# resolves the tag and commit. `build` below runs upstream code with a
+# read-only token: it applies the patches, builds, smokes, and uploads the
+# binary + LICENSE as the `release-files` artifact. `release`
+# (release-publish.yml) publishes, validates and pins it.
 #
 # Pinned, unlike the other packages: a run without `tag` rebuilds the version
 # nix/unpoller/release.json already names (v5.5.1 before the first pin) and
-# is a no-op once that release is complete. The version moves only through a
+# is a no-op once that version is released. The version moves only through a
 # dispatch with `tag`. A patch change needs a dispatch with `force=true`,
-# because the release for the same version is already complete.
+# which publishes the same version again as the next `-rN` release.
 
 on:
    schedule:
@@ -32,7 +32,7 @@ on:
             type: string
             default: ""
          force:
-            description: "Rebuild even if the fork release already has its complete asset set"
+            description: "Rebuild this version as a new -rN release even if it is already released"
             type: boolean
             default: false
 
@@ -115,8 +115,8 @@ jobs:
               if-no-files-found: error
               retention-days: 1
 
-   # Runs after a fresh build and when the build was skipped (release already
-   # complete), so a pin left stale by an earlier failure still catches up.
+   # Runs after a fresh build and when the build was skipped (already
+   # released), so a pin left stale by an earlier failure still catches up.
    release:
       needs: [check, build]
       if: >-
@@ -124,9 +124,11 @@ jobs:
            needs.check.outputs.build == 'false' || needs.build.result == 'success'
          ) }}
       # Ceiling for the called workflow; only its publish and commit-pin jobs
-      # take the write permission.
+      # take write permissions.
       permissions:
          contents: write
+         id-token: write
+         attestations: write
       uses: ./.github/workflows/release-publish.yml
       with:
          package: unpoller

@@ -11,10 +11,12 @@ name: Publish release
 # callers' `build` jobs and `validate` below run upstream code read-only.
 #
 #   publish     (write) Never runs upstream code. Accepts exactly the package's
-#                       regular files, hashes them into SHA256SUMS.txt, uploads
-#                       them all to a fork release (created on the fork's main;
-#                       the upstream commit goes in the notes), and generates
-#                       the pin. Only omp is ever marked latest, so an untagged
+#                       regular files, hashes them into SHA256SUMS.txt, attests
+#                       them (public repo only), publishes them all at once as
+#                       a new, immutable fork release (created on the fork's
+#                       main; the upstream commit goes in the notes), and
+#                       generates the pin. An existing release is never
+#                       changed. Only omp is ever marked latest, so an untagged
 #                       `bun scripts/nix-pin-release.ts` keeps selecting omp.
 #   validate    (read)  Builds `.#<package>-bin` from that pin, whose install
 #                       check runs the release binary.
@@ -70,6 +72,9 @@ jobs:
       # anything else a build job produced.
       permissions:
          contents: write
+         # Signs the attestation and stores it.
+         id-token: write
+         attestations: write
       outputs:
          pin: ${{ steps.pin.outputs.pin }}
          changed: ${{ steps.pin.outputs.changed }}
@@ -125,6 +130,21 @@ jobs:
               # `<hex>  <name>`, the format scripts/nix-pin-release.ts parses.
               sha256sum "${files[@]}" > SHA256SUMS.txt
               cat SHA256SUMS.txt
+         - id: repo
+           name: Read the repository visibility
+           if: env.BUILD == 'true'
+           env:
+              GH_TOKEN: ${{ github.token }}
+           run: |
+              private="$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)"
+              echo "private=$private" >> "$GITHUB_OUTPUT"
+         # Signed here, not in `build`, which runs upstream code. GitHub offers
+         # attestations to private repos on Enterprise Cloud only.
+         - name: Attest the release files
+           if: env.BUILD == 'true' && steps.repo.outputs.private == 'false'
+           uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+           with:
+              subject-checksums: ${{ runner.temp }}/release/SHA256SUMS.txt
          - name: Upload fork release assets
            if: env.BUILD == 'true'
            working-directory: ${{ runner.temp }}/release
@@ -140,17 +160,16 @@ jobs:
               # workflow change trip that check even though the tag's tree is
               # unchanged (run 37517798947, v18.6.3). Tagging main pushes no
               # commits; provenance lives in the notes below.
-              if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-                create_args=()
-                # Only omp may be `latest`: the untagged pin script reads it.
-                if [ "$PACKAGE" != omp ]; then create_args+=(--latest=false); fi
-                run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-                notes="Fork build of https://github.com/$UPSTREAM/releases/tag/$TAG (source $SOURCE_SHA) — linux-x64 only. Run: $run_url"
-                gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target main --title "$RELEASE_TAG" \
-                  "${create_args[@]}" --notes "$notes"
-              fi
-              gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber \
-                "${files[@]}" SHA256SUMS.txt
+              create_args=()
+              # Only omp may be `latest`: the untagged pin script reads it.
+              if [ "$PACKAGE" != omp ]; then create_args+=(--latest=false); fi
+              run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+              notes="Fork build of https://github.com/$UPSTREAM/releases/tag/$TAG (source $SOURCE_SHA) — linux-x64 only. Run: $run_url"
+              # gh uploads the files to a draft and publishes it only once all are there;
+              # after that the release is immutable. If a later step fails, the next
+              # scheduled run finds the release and only pins it.
+              gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target main --title "$RELEASE_TAG" \
+                "${create_args[@]}" --notes "$notes" "${files[@]}" SHA256SUMS.txt
          # Upstream code in the `build` jobs can write this branch's Actions
          # cache; setup-bun restores its binary from there unless told not to.
          - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

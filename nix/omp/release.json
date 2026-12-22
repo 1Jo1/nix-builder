@@ -1,5 +1,6 @@
 {
 	"repo": "1Jo1/nix-builder",
+	"tag": "omp-v19.8.9",
 	"version": "19.8.9",
 	"assets": {
 		"LICENSE": {

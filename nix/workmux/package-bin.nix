@@ -75,7 +75,7 @@ stdenvNoCC.mkDerivation {
   meta = {
     description = "Parallel development in tmux with git worktrees (prebuilt release binary)";
     homepage = "https://github.com/raine/workmux";
-    changelog = "https://github.com/${release.repo}/releases/tag/workmux-v${release.version}";
+    changelog = "https://github.com/${release.repo}/releases/tag/${release.tag}";
     license = lib.licenses.mit;
     mainProgram = "workmux";
     platforms = [ "x86_64-linux" ];

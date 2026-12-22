@@ -59,6 +59,7 @@ describe("parseReleasePin for workmux", () => {
 		const pin = parseReleasePin("1Jo1/omp", "workmux-v0.1.288", `${WORKMUX_SUMS.join("\n")}\n`, WORKMUX_IDS);
 		expect(pin).toEqual({
 			repo: "1Jo1/omp",
+			tag: "workmux-v0.1.288",
 			version: "0.1.288",
 			assets: {
 				LICENSE: { id: 21, hash: "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM=" },
@@ -119,6 +120,12 @@ describe.each([
 		expect(Object.keys(pin.assets)).toEqual(["LICENSE", binary]);
 	});
 
+	it("keeps the rebuild suffix in the tag and out of the version", () => {
+		const pin = parseReleasePin("1Jo1/nix-builder", `${tag}-r2`, sums.join("\n"), ids);
+		expect(pin.tag).toBe(`${tag}-r2`);
+		expect(pin.version).toBe(version);
+	});
+
 	it("rejects a release without its binary", () => {
 		expect(() => parseReleasePin("1Jo1/nix-builder", tag, sums[0], ids)).toThrow(`missing assets: ${binary}`);
 	});
@@ -129,6 +136,7 @@ describe("parseReleaseTag", () => {
 		expect(parseReleaseTag("omp-v19.4.0")).toEqual({ packageName: "omp", version: "19.4.0" });
 		expect(parseReleaseTag("workmux-v0.1.288")).toEqual({ packageName: "workmux", version: "0.1.288" });
 		expect(parseReleaseTag("unpoller-v5.5.1")).toEqual({ packageName: "unpoller", version: "5.5.1" });
+		expect(parseReleaseTag("unpoller-v5.5.1-r2")).toEqual({ packageName: "unpoller", version: "5.5.1" });
 	});
 
 	it.each([
@@ -143,6 +151,9 @@ describe("parseReleaseTag", () => {
 		"../omp-v1.2.3",
 		"other-package-v0.4.84",
 		"unpoller-v5.5",
+		"unpoller-v5.5.1-r0",
+		"unpoller-v5.5.1-r",
+		"unpoller-v5.5.1-r01",
 	])(
 		"rejects %p",
 		tag => {

@@ -10,17 +10,16 @@ Nix flake that consumes the binaries this automation publishes.
 
 | Path | Purpose |
 |---|---|
-| `.github/workflows/release-check.yml` | Shared first stage every package workflow calls: resolve the upstream release (the newest one; for unpoller the pinned one) and its commit, and whether its fork release still needs a build. Runs no upstream code. |
-| `.github/workflows/release-publish.yml` | Shared last stage: publish the package's `release-files` to a fork release, validate the regenerated pin with `nix build`, then commit it. `publish` and `commit-pin` hold the write token and never run upstream code; `validate` and every package's own `build` job run upstream code with a read-only token. |
+| `.github/workflows/release-check.yml` | Shared first stage every package workflow calls: resolve the upstream release (the newest stable one that has been public for 3 days; for unpoller the pinned one) and its commit, and whether it still needs a fork release. Runs no upstream code. |
+| `.github/workflows/release-publish.yml` | Shared last stage: publish the package's `release-files` as a new, immutable fork release (attested once this repo is public), validate the regenerated pin with `nix build`, then commit it. `publish` and `commit-pin` hold the write token and never run upstream code; `validate` and every package's own `build` job run upstream code with a read-only token. |
 | `.github/workflows/build-binary.yml` | Every 3 h (or on dispatch): `omp-linux-x64`, fork release tag `omp-vX.Y.Z` (the only package marked latest). Holds the package's own `build` job. |
 | `.github/workflows/build-workmux.yml` | Every 3 h, on dispatch, or when its packaging changes on `main`: static musl `workmux-linux-x64` (built with `cross`, like upstream), fork release tag `workmux-vX.Y.Z` (never marked latest). Holds the package's own `build` job. |
 | `.github/workflows/build-unpoller.yml` | Same triggers: static `unpoller-linux-x64` with the `patches/unpoller` wan3 patches, fork release tag `unpoller-vX.Y.Z`. **Pinned**: it rebuilds the version `nix/unpoller/release.json` names and moves only through a dispatch with `tag`. Holds the package's own `build` job. |
 | `patches/unpoller/` | The wan3 patches `build-unpoller` applies to unpoller and its vendored unifi library. |
 | `.github/workflows/nix.yml` | Evaluate the flake and build + smoke-test the pinned `.#omp-bin` and, once pinned, `.#workmux-bin` and `.#unpoller-bin` (the pins are the only package sources, so this is the flake's whole contract). |
 | `.github/workflows/lint.yml` | `actionlint` over the workflows, plus the unit tests of the scripts below. |
-| `.github/actions/bazel-cache`, `bun-install` | The composite actions the omp build uses. They are checked out a second time into `.ci`, because upstream's own copies of the same paths must not be trusted to keep this interface. |
 | `flake.nix`, `nix/`, `flake.lock` | Prebuilt-only flake: `packages.<system>.default`/`omp`/`omp-bin` and `<name>`/`<name>-bin` for workmux and unpoller = the pinned release assets, `apps`, module evaluations. |
-| `nix/<package>/release.json` | The pins: release repo, version, and per-asset id + SRI hash. Every pin but omp's appears with the package's first published release; until then the flake has no outputs for that package. |
+| `nix/<package>/release.json` | The pins: release repo, tag, version, and per-asset id + SRI hash. Every pin but omp's appears with the package's first published release; until then the flake has no outputs for that package. |
 | `scripts/nix-pin-release.ts` | Regenerates a pin from a release's `SHA256SUMS.txt`; the tag prefix selects the package (run by the `publish` job). |
 | `scripts/fix-dt-verdef.ts` | Repairs `DT_VERDEF` after the fixup chain patchelf runs; used by `nix/omp/package-bin.nix`. |
 
@@ -28,7 +27,7 @@ Nix flake that consumes the binaries this automation publishes.
 
 ```mermaid
 flowchart LR
-  A[upstream release tag] --> B["check (read): newest tag + commit, already built?"]
+  A[upstream release tag] --> B["check (read): newest tag at least 3 days old + commit, already released?"]
   B --> C["build (read, in the package's build-*.yml): checkout upstream commit, build binary, smoke"]
   C -->|"release-files artifact"| D["publish (write): verify + hash files, fork release, generate pin"]
   D --> E["validate (read): nix build .#&lt;package&gt;-bin from the pin"]
@@ -73,14 +72,19 @@ from `nix.conf` with `!include /etc/nix/impure-env.conf`; this needs the
 ## Operating it
 
 - **Rebuild a release**: dispatch `build-binary.yml` (omp) or the package's
-  `build-<package>.yml` with a `tag` (empty = newest upstream non-prerelease;
-  for unpoller the pinned version) and `force` to overwrite an existing asset
-  set.
+  `build-<package>.yml` with a `tag` (empty = newest stable upstream release at
+  least 3 days old, never older than the pin; for unpoller the pinned version)
+  and `force`. Published releases never change: a rebuild of the same version is
+  released as `<package>-vX.Y.Z-r1`, then `-r2`, ….
+- **Skip the 3-day wait** (urgent upstream fix): dispatch with an explicit
+  `tag`.
+- **Verify a download** (releases published while this repo is public):
+  `gh attestation verify <file> -R 1Jo1/nix-builder`.
 - **Bump unpoller**: dispatch `build-unpoller.yml` with the upstream `tag`.
   After changing `patches/unpoller`, dispatch it with `force`.
 - **Re-pin by hand** (only when the `commit-pin` job could not push):
   `GITHUB_TOKEN=… bun scripts/nix-pin-release.ts <fork-tag>`
-  (`<package>-vX.Y.Z`) then commit `nix/<package>/release.json`.
+  (`<package>-vX.Y.Z` or `…-rN`) then commit `nix/<package>/release.json`.
 - **Update the flake's own machinery**: the flake configures nothing from the
   repo tree anymore, so `flake.lock` changes only when inputs are bumped
   (`nix flake update`, then let `nix.yml` validate `.#omp-bin`).

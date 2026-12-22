@@ -1,23 +1,19 @@
 name: Build linux-x64 binary
 
 # Builds, publishes and pins omp-linux-x64 from can1357/oh-my-pi release tags
-# as fork releases `omp-vX.Y.Z`. `check` (release-check.yml) resolves the
-# upstream tag and commit. `build` below runs upstream code with a read-only
-# token: it builds the linux-x64 native addon(s) with `bazelisk build` and
-# the actions/cache-backed bazel disk cache, installs them through
-# `bazel-natives.ts --source` (both as upstream's CI does), compiles the
-# binary the way upstream's `release_binary` does, smokes it, and uploads
-# omp-linux-x64 + LICENSE + THIRD-PARTY-NOTICES.txt as the `release-files`
-# artifact. `release` (release-publish.yml) publishes, validates and pins it.
+# as fork releases `omp-vX.Y.Z` (`-rN` for a rebuild). `check`
+# (release-check.yml) resolves the upstream tag, once it has been public for
+# 3 days, and its commit. `build` below runs upstream code with a read-only
+# token: it builds the linux-x64 native addon(s) with `bazelisk build`,
+# installs them through `bazel-natives.ts --source` (both as upstream's CI
+# does), compiles the binary the way upstream's `release_binary` does, smokes
+# it, and uploads omp-linux-x64 + LICENSE + THIRD-PARTY-NOTICES.txt as the
+# `release-files` artifact. `release` (release-publish.yml) publishes,
+# validates and pins it.
 #
-# The omp disk cache comes from this repo's own .github/actions/bazel-cache,
-# checked out into .ci: upstream's copy wires only the cluster remote cache,
-# so on a hosted runner it took no `scope` input and produced no
-# cache-key/save-needed outputs, which made the save step below dead and every
-# build fully cold (~65 min). Cache keys are computed against the upstream
-# workspace (`hashFiles`), which is exactly what the build compiles. Saves
-# happen only on refs/heads/main; schedule and dispatch runs do, so later
-# builds stay warm.
+# The build restores no Actions cache and so is always cold (~55 min): every
+# package's build runs upstream code on `main` and could write to that cache,
+# which would let one upstream poison another's binary.
 
 on:
    schedule:
@@ -26,11 +22,11 @@ on:
    workflow_dispatch:
       inputs:
          tag:
-            description: "Upstream release tag to build (empty = latest non-prerelease)"
+            description: "Upstream release tag to build (empty = newest stable release at least 3 days old, never older than the pin)"
             type: string
             default: ""
          force:
-            description: "Rebuild even if the fork release already has its complete asset set"
+            description: "Rebuild this version as a new -rN release even if it is already released"
             type: boolean
             default: false
 
@@ -65,47 +61,31 @@ jobs:
               repository: can1357/oh-my-pi
               ref: ${{ needs.check.outputs.sha }}
               persist-credentials: false
-         # This repo owns the actions/cache-backed bazel-cache implementation
-         # (upstream's copy only wires the cluster remote cache), and both
-         # composite actions below are read from here, so check the repo out
-         # too — deliberately AFTER the upstream checkout, whose
-         # `git clean -ffdx` would otherwise delete `.ci`.
-         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-           with:
-              ref: main
-              path: .ci
-              persist-credentials: false
-         - uses: ./.ci/.github/actions/bun-install
-         - name: Free runner disk (background)
-           # Hosted ubuntu-22.04 root disk is too small for two bazel
-           # configurations plus the disk-cache tarball: run 37200079221 built
-           # both addons fine, then the cache save died with "No space left on
-           # device" while zstd wrote cache.tzst. Drop preinstalled toolchains
-           # this build never touches. The removal takes ~2 min and needs
-           # nothing from the cache restore (~2.5 min), so it runs detached
-           # here and `Await disk cleanup` joins it before the build. Its
-           # output goes to a file: a background process holding the step's
-           # stdout keeps the step open.
-           run: |
-              nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-                >"$RUNNER_TEMP/free-disk.log" 2>&1 &
-              echo "$!" > "$RUNNER_TEMP/free-disk.pid"
-         - id: cache
-           uses: ./.ci/.github/actions/bazel-cache
-           with:
-              scope: linux
-         - name: Await disk cleanup
+         # Checked explicitly: setup-bun silently installs the latest Bun when
+         # the version is missing. Tags from before .bun-version fail here.
+         - id: bun
+           name: Read upstream's Bun version
            run: |
               set -euo pipefail
-              pid="$(cat "$RUNNER_TEMP/free-disk.pid")"
-              # Started by an earlier step's shell, so `wait` cannot join it.
-              tail --pid="$pid" -f /dev/null
-              cat "$RUNNER_TEMP/free-disk.log"
+              version="$(tr -d '[:space:]' < .bun-version)"
+              if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                printf '::error::.bun-version holds %q, expected X.Y.Z\n' "$version"
+                exit 1
+              fi
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+         - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+           with:
+              bun-version: ${{ steps.bun.outputs.version }}
+              no-cache: true
+         - name: Install dependencies
+           run: bun install --frozen-lockfile
+         - name: Free runner disk
+           # Bazel's toolchains and output tree need the room.
+           run: |
+              sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
               df -h /
          - id: natives
            name: Build linux-x64 native addons
-           env:
-              OMP_BAZEL_RC: ${{ steps.cache.outputs.rc }}
            run: |
               set -euo pipefail
               if [ "$(ulimit -Sn)" != unlimited ] && [ "$(ulimit -Sn)" -lt 65536 ]; then ulimit -Sn 65536 || true; fi
@@ -133,21 +113,8 @@ jobs:
               # several GiB each and OOM small runners (see upstream's CI
               # native_addons job, which builds the same targets one at a time).
               for target in $native_targets; do
-                bazelisk --bazelrc="$OMP_BAZEL_RC" build "//:natives-$target"
+                bazelisk build --config=ci "//:natives-$target"
               done
-         # Directly after the bazel build, BEFORE the install: no later step
-         # can discard the compile. With the save behind a failing step, run
-         # 49957942014 and the 12 runs before it each rebuilt all 2012 actions
-         # (36-93 min) and saved nothing.
-         - name: Save bazel disk cache
-           if: steps.cache.outputs.save-needed == 'true'
-           uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-           with:
-              # Must mirror the restore path list in the bazel-cache action.
-              path: |
-                 ~/.cache/omp-bazel-disk
-                 ~/.cache/omp-bazel-repo
-              key: ${{ steps.cache.outputs.cache-key }}
          - name: Install linux-x64 native addons
            env:
               NATIVE_TARGETS: ${{ steps.natives.outputs.targets }}
@@ -182,8 +149,8 @@ jobs:
               if-no-files-found: error
               retention-days: 1
 
-   # Runs after a fresh build and when the build was skipped (release already
-   # complete), so a pin left stale by an earlier failure still catches up.
+   # Runs after a fresh build and when the build was skipped (already
+   # released), so a pin left stale by an earlier failure still catches up.
    release:
       needs: [check, build]
       if: >-
@@ -191,9 +158,11 @@ jobs:
            needs.check.outputs.build == 'false' || needs.build.result == 'success'
          ) }}
       # Ceiling for the called workflow; only its publish and commit-pin jobs
-      # take the write permission.
+      # take write permissions.
       permissions:
          contents: write
+         id-token: write
+         attestations: write
       uses: ./.github/workflows/release-publish.yml
       with:
          package: omp

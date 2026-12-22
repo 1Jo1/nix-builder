@@ -1,5 +1,6 @@
 {
 	"repo": "1Jo1/nix-builder",
+	"tag": "unpoller-v5.5.1",
 	"version": "5.5.1",
 	"assets": {
 		"LICENSE": {

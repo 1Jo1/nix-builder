@@ -24,7 +24,7 @@ name:
 let
   pinned =
     release.assets.${name}
-      or (throw "${pname}: pinned release v${release.version} of ${release.repo} has no asset ${name}");
+      or (throw "${pname}: pinned release ${release.tag} of ${release.repo} has no asset ${name}");
 in
 fetchurl {
   inherit name;

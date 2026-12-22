@@ -130,7 +130,7 @@ stdenv.mkDerivation {
   meta = {
     description = "Terminal-based coding agent with multi-model support (prebuilt release binary)";
     homepage = "https://omp.sh";
-    changelog = "https://github.com/${release.repo}/releases/tag/omp-v${release.version}";
+    changelog = "https://github.com/${release.repo}/releases/tag/${release.tag}";
     license = lib.licenses.mit;
     mainProgram = "omp";
     platforms = [

@@ -8,7 +8,8 @@
 // The release lives in this (private) fork, built by
 // the .github/workflows/build-*.yml workflows. Its tag selects the package:
 // `omp-vX.Y.Z` is OMP, `workmux-vX.Y.Z` is workmux, `unpoller-vX.Y.Z` is
-// unpoller.
+// unpoller. A rebuild of the same version is tagged `-r1`, `-r2`, … after it,
+// because a published release is immutable.
 // Private release assets are only downloadable through the REST API by asset
 // id, so the pin records `repo` and each asset's `id` next to its hash, and
 // nix/fetch-release-asset.nix fetches
@@ -52,8 +53,8 @@ const PACKAGE_RULES: Record<PackageName, (tag: string, names: string[]) => void>
 
 /** Splits a fork release tag into the package it belongs to and its version. */
 export function parseReleaseTag(tag: string): { packageName: PackageName; version: string } {
-	const match = /^(omp|workmux|unpoller)-v(\d+\.\d+\.\d+)$/.exec(tag);
-	if (!match) throw new Error(`expected a stable release tag like omp-v1.2.3 or workmux-v0.1.288, got ${tag}`);
+	const match = /^(omp|workmux|unpoller)-v(\d+\.\d+\.\d+)(?:-r[1-9]\d*)?$/.exec(tag);
+	if (!match) throw new Error(`expected a stable release tag like omp-v1.2.3 or unpoller-v5.5.1-r1, got ${tag}`);
 	return { packageName: match[1] as PackageName, version: match[2] };
 }
 
@@ -67,6 +68,8 @@ export interface PinnedAsset {
 export interface ReleasePin {
 	/** GitHub `owner/repo` the release lives in. */
 	repo: string;
+	/** Fork release tag, including any -rN rebuild suffix. */
+	tag: string;
 	version: string;
 	/** asset name → id + hash, ordered as in SHA256SUMS.txt. */
 	assets: Record<string, PinnedAsset>;
@@ -95,7 +98,7 @@ export function parseReleasePin(
 		assets[name] = { id, hash: `sha256-${Buffer.from(match[1], "hex").toString("base64")}` };
 	}
 	PACKAGE_RULES[packageName](tag, Object.keys(assets));
-	return { repo, version, assets };
+	return { repo, tag, version, assets };
 }
 
 export function renderReleasePin(pin: ReleasePin): string {

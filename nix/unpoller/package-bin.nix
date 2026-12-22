@@ -5,9 +5,9 @@
 #
 # Pinned: CI rebuilds only the version ./release.json already names, so the
 # version moves only through a build-unpoller.yml dispatch with `tag`. After
-# changing the patches, dispatch with `force` (the release for the same
-# version is already complete). Re-pin by hand with
-# `bun scripts/nix-pin-release.ts unpoller-vX.Y.Z`.
+# changing the patches, dispatch with `force`, which publishes the next `-rN`
+# release of the same version. Re-pin by hand with
+# `bun scripts/nix-pin-release.ts <fork-tag>`.
 # flake.nix exposes this package only once ./release.json exists.
 #
 # ../fetch-release-asset.nix fetches the assets by id; only a private repo needs
@@ -64,7 +64,7 @@ stdenvNoCC.mkDerivation {
   meta = {
     description = "Prometheus/InfluxDB exporter for UniFi controllers, with wan3 export (prebuilt release binary)";
     homepage = "https://github.com/unpoller/unpoller";
-    changelog = "https://github.com/${release.repo}/releases/tag/unpoller-v${release.version}";
+    changelog = "https://github.com/${release.repo}/releases/tag/${release.tag}";
     license = lib.licenses.mit;
     mainProgram = "unpoller";
     platforms = [ "x86_64-linux" ];

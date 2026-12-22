@@ -1,5 +1,6 @@
 {
 	"repo": "1Jo1/nix-builder",
+	"tag": "workmux-v0.1.290",
 	"version": "0.1.290",
 	"assets": {
 		"LICENSE": {

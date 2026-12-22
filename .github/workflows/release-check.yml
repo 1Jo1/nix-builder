@@ -2,13 +2,15 @@ name: Resolve release
 
 # Reusable first stage of every package workflow (build-binary.yml for omp,
 # build-workmux.yml, build-unpoller.yml). Resolves the upstream tag (the
-# newest non-prerelease one, or for unpoller the version its pin already
-# names) and its commit, and says whether the fork release of that tag still
-# needs a build. Runs no upstream code. Each caller then runs its own `build`
-# job and passes these outputs, and only these, to release-publish.yml.
+# newest stable one that has been public for MIN_AGE_DAYS and is not older
+# than the pin, or for unpoller the version its pin already names) and its
+# commit, and says whether that version still needs a fork release. Runs no
+# upstream code. Each caller then runs its own `build` job and passes these
+# outputs, and only these, to release-publish.yml.
 #
 # Fork release tags (and titles) are `<package>-v<upstream version>`:
-# `omp-vX.Y.Z`, `workmux-vX.Y.Z`, `unpoller-vX.Y.Z`.
+# `omp-vX.Y.Z`, `workmux-vX.Y.Z`, `unpoller-vX.Y.Z`. A forced rebuild of a
+# released version gets the next `-r1`, `-r2`, … suffix.
 # Pins live in nix/<package>/release.json.
 
 on:
@@ -19,11 +21,11 @@ on:
             required: true
             type: string
          tag:
-            description: "Upstream release tag to build (empty = latest non-prerelease)"
+            description: "Upstream release tag to build (empty = newest stable release at least 3 days old, never older than the pin)"
             type: string
             default: ""
          force:
-            description: "Rebuild even if the fork release already has its complete asset set"
+            description: "Rebuild this version as a new -rN release even if it is already released"
             type: boolean
             default: false
       outputs:
@@ -43,7 +45,7 @@ on:
             description: The package's release files, in SHA256SUMS.txt entry order
             value: ${{ jobs.check.outputs.files }}
          build:
-            description: "'true' when the fork release still needs a build, else 'false'"
+            description: "'true' when release_tag still has to be built and published, else 'false'"
             value: ${{ jobs.check.outputs.build }}
 
 permissions:
@@ -67,9 +69,10 @@ jobs:
               PACKAGE: ${{ inputs.package }}
               INPUT_TAG: ${{ inputs.tag }}
               FORCE: ${{ inputs.force }}
+              MIN_AGE_DAYS: "3"
            run: |
               set -euo pipefail
-              # track: `latest` follows upstream's newest release; `pinned`
+              # track: `latest` follows upstream's releases; `pinned`
               # rebuilds the version nix/<package>/release.json names
               # (bootstrap_tag before the first pin) and moves only through an
               # explicit `tag` input.
@@ -104,23 +107,34 @@ jobs:
                   exit 1
                   ;;
               esac
-              read -ra required <<<"$files SHA256SUMS.txt"
               tag="$INPUT_TAG"
               if [ -z "$tag" ]; then
-                if [ "$track" = pinned ]; then
-                  # A missing pin (404) is the bootstrap; any other API error
-                  # fails rather than silently building the bootstrap version.
-                  if content="$(gh api "repos/$GITHUB_REPOSITORY/contents/nix/$PACKAGE/release.json?ref=main" \
-                      --jq .content 2>"$RUNNER_TEMP/pin.err")"; then
-                    tag="v$(base64 -d <<<"$content" | jq -r .version)"
-                  elif grep -q 'HTTP 404' "$RUNNER_TEMP/pin.err"; then
-                    tag="$bootstrap_tag"
-                  else
-                    cat "$RUNNER_TEMP/pin.err" >&2
-                    exit 1
-                  fi
+                # A missing pin (404) is the bootstrap; any other API error fails
+                # rather than silently building another version.
+                if content="$(gh api "repos/$GITHUB_REPOSITORY/contents/nix/$PACKAGE/release.json?ref=main" \
+                    --jq .content 2>"$RUNNER_TEMP/pin.err")"; then
+                  pinned="v$(base64 -d <<<"$content" | jq -r .version)"
+                elif grep -q 'HTTP 404' "$RUNNER_TEMP/pin.err"; then
+                  pinned="$bootstrap_tag"
                 else
-                  tag="$(gh api "repos/$upstream/releases/latest" --jq .tag_name)"
+                  cat "$RUNNER_TEMP/pin.err" >&2
+                  exit 1
+                fi
+                if [ "$track" = pinned ]; then
+                  tag="$pinned"
+                else
+                  # The newest stable release that has been public for MIN_AGE_DAYS,
+                  # so a bad or compromised one can be pulled before it is built.
+                  # Never older than the pin. A dispatch with `tag` skips the wait.
+                  tag="$(gh api "repos/$upstream/releases?per_page=100" \
+                    | jq -r --arg pinned "$pinned" --argjson days "$MIN_AGE_DAYS" '
+                        [ (.[]
+                            | select((.draft or .prerelease) | not)
+                            | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+                            | select(now - (.published_at | fromdateiso8601) >= $days * 86400)
+                            | .tag_name),
+                          ($pinned | select(. != ""))
+                        ] | max_by(ltrimstr("v") | split(".") | map(tonumber)) // empty')"
                 fi
               fi
               # The upstream tag shape; the fork tag adds the package prefix
@@ -137,25 +151,29 @@ jobs:
                 echo "::error::cannot resolve $tag to an upstream commit"
                 exit 1
               fi
-              release_tag="$prefix$tag"
-              # A missing fork release (404) means build; any other API error
-              # fails rather than rebuilding or skipping blindly.
-              if names="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$release_tag" \
-                  --jq '.assets[].name' 2>"$RUNNER_TEMP/release-view.err")"; then
-                complete=true
-                for name in "${required[@]}"; do
-                  grep -qxF -- "$name" <<<"$names" || complete=false
-                done
-              elif grep -q 'HTTP 404' "$RUNNER_TEMP/release-view.err"; then
-                complete=false
-              else
-                cat "$RUNNER_TEMP/release-view.err" >&2
-                exit 1
+              # Published releases are immutable, so a rebuild gets a new tag:
+              # `<package>-vX.Y.Z`, then `-r1`, `-r2`, … The highest is the current one.
+              base="$prefix$tag"
+              names="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                --jq '.[] | select(.draft | not) | .tag_name')"
+              revision=-1
+              while read -r name; do
+                if [ "$name" = "$base" ]; then
+                  n=0
+                elif [[ "$name" =~ -r([1-9][0-9]*)$ ]] && [ "$name" = "$base-r${BASH_REMATCH[1]}" ]; then
+                  n="${BASH_REMATCH[1]}"
+                else
+                  continue
+                fi
+                if [ "$n" -gt "$revision" ]; then revision="$n"; fi
+              done <<<"$names"
+              build=false
+              if [ "$revision" -lt 0 ] || [ "$FORCE" = "true" ]; then
+                build=true
+                revision=$((revision + 1))
               fi
-              build=true
-              if [ "$FORCE" != "true" ] && [ "$complete" = "true" ]; then
-                build=false
-              fi
+              release_tag="$base"
+              if [ "$revision" -gt 0 ]; then release_tag="$base-r$revision"; fi
               echo "upstream $upstream tag: $tag ($sha)  fork release: $release_tag  build: $build"
               {
                 echo "tag=$tag"
