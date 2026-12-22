@@ -1,14 +1,14 @@
 {
 	"repo": "1Jo1/nix-builder",
-	"tag": "unpoller-v5.5.1",
+	"tag": "unpoller-v5.5.1-r1",
 	"version": "5.5.1",
 	"assets": {
 		"LICENSE": {
-			"id": 921128687,
+			"id": 924085185,
 			"hash": "sha256-k4mRp7VOR/pJ8vt3VGwj4rMSQm9sKOXPqNP65nvROxo="
 		},
 		"unpoller-linux-x64": {
-			"id": 921128688,
+			"id": 924085193,
 			"hash": "sha256-cHXNsYHvWYOrbG3AX4mGLS8E1Knqz6DkecwYWBAsu18="
 		}
 	}
