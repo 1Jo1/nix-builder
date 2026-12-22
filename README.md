@@ -27,36 +27,11 @@ nix run "$flake#unpoller"
   `overlays.default` provides all three packages.
 - **Not included:** git and tmux (or another multiplexer).
 
-### Access while this repo is private
-
-Two credentials are needed; neither is once the repo is public.
-
-1. **Flake tarball:** a `machine api.github.com` entry in Nix's `netrc-file`.
-   `access-tokens` does not work here; it covers `github:` references only.
-2. **Release assets:** a fine-grained `GITHUB_TOKEN` with `contents: read` on
-   this repo only.
-   - Single-user Nix reads it from your shell.
-   - Otherwise, enable the `configurable-impure-env` experimental feature, put
-     `impure-env = GITHUB_TOKEN=…` in `/etc/nix/impure-env.conf` (owner `root`,
-     mode 0640), and add `!include /etc/nix/impure-env.conf` to `nix.conf`.
-
-   Never put the token in `nix.conf` itself: it is world-readable, and on NixOS
-   also in the Nix store.
-
 ## How a release works
 
 Each package's workflow runs every 3 hours or on dispatch. For workmux and
 unpoller, it also runs when the workflow file or `nix/<package>/package-bin.nix`
 changes on `main`.
-
-```mermaid
-flowchart LR
-  A[upstream release] --> B["check (read): pick version, already released?"]
-  B --> C["build (read): build + smoke test"]
-  C --> D["publish (write): fork release + new pin"]
-  D --> E["validate (read): nix build from the pin"]
-  E --> F["commit-pin (write): commit release.json"]
-```
 
 Upstream code runs only in `build` and `validate`, with a read-only token. The
 jobs holding the write token never run it.
