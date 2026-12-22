@@ -1,0 +1,24 @@
+Export wan3 from UDM-class gateways.
+
+The Dream Router 5G Max (model UDMA6B9) reports its live cellular
+uplink as wan3 ({"name":"wwan0","up":true,"type":"wireless_5g",...});
+wan1 (eth3) and wan2 (eth4) are "up": false. exportUDM only passes
+Wan1/Wan2 to exportWANPorts, which skips ports that are down, so no
+unpoller_device_wan_* series are emitted for this router.
+
+exportWANPorts is variadic; d.Wan3 is added to the UDM struct by the
+companion patches/unpoller/unifi-wan3.patch applied to the vendored
+github.com/unpoller/unifi/v6. Drop both once upstream exposes Wan3
+(missing as of unpoller v5.5.1 / unifi v6.3.1).
+
+--- a/pkg/promunifi/udm.go
++++ b/pkg/promunifi/udm.go
+@@ -101,7 +101,7 @@
+ 		u.exportUSWstats(r, append(labels, tag), d.Stat.Sw)
+ 		u.exportPRTtable(r, append(labels, tag), d.PortTable)
+ 		// Gateway Data
+-		u.exportWANPorts(r, append(labels, tag), d.Wan1, d.Wan2)
++		u.exportWANPorts(r, append(labels, tag), d.Wan1, d.Wan2, d.Wan3)
+ 		u.exportUSGstats(r, append(labels, tag), d.Stat.Gw, d.SpeedtestStatus, d.Uplink)
+ 		// Dream Machine System Data.
+ 		r.send([]*metric{

@@ -1,0 +1,7 @@
+{
+	"name": "omp",
+	"private": true,
+	"description": "Release build and Nix packaging for can1357/oh-my-pi. No source.",
+	"license": "MIT",
+	"packageManager": "bun@>=1.4"
+}

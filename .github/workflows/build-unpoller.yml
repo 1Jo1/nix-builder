@@ -1,0 +1,140 @@
+name: Build unpoller binary
+
+# Builds, publishes and pins a static unpoller-linux-x64 (unpoller/unpoller
+# plus the wan3 patches in patches/unpoller) as fork releases
+# `unpoller-vX.Y.Z`. `check` (release-check.yml) resolves the tag and commit.
+# `build` below runs upstream code with a read-only token: it applies the
+# patches, builds, smokes, and uploads the binary + LICENSE as the
+# `release-files` artifact. `release` (release-publish.yml) publishes,
+# validates and pins it.
+#
+# Pinned, unlike the other packages: a run without `tag` rebuilds the version
+# nix/unpoller/release.json already names (v5.5.1 before the first pin) and
+# is a no-op once that release is complete. The version moves only through a
+# dispatch with `tag`. A patch change needs a dispatch with `force=true`,
+# because the release for the same version is already complete.
+
+on:
+   schedule:
+      # Every 3 h, staggered against the other callers' minutes. Only repairs
+      # a missing release or a stale pin; it never moves the version.
+      - cron: "7 2-23/3 * * *"
+   # Bootstraps the first release and pin when the packaging lands on main.
+   push:
+      branches: [main]
+      paths:
+         - ".github/workflows/build-unpoller.yml"
+         - "nix/unpoller/package-bin.nix"
+   workflow_dispatch:
+      inputs:
+         tag:
+            description: "Upstream unpoller/unpoller tag to build and pin (empty = the version nix/unpoller/release.json pins; v5.5.1 before the first pin)"
+            type: string
+            default: ""
+         force:
+            description: "Rebuild even if the fork release already has its complete asset set"
+            type: boolean
+            default: false
+
+permissions:
+   contents: read
+
+# Queue, never cancel, if two ticks of this package overlap. One group per
+# package: GitHub keeps only one pending run per group.
+concurrency:
+   group: build-binary-unpoller
+   cancel-in-progress: false
+
+jobs:
+   check:
+      uses: ./.github/workflows/release-check.yml
+      with:
+         package: unpoller
+         tag: ${{ inputs.tag || '' }}
+         force: ${{ inputs.force || false }}
+
+   build:
+      name: "Build binary: unpoller-linux-x64"
+      needs: check
+      if: needs.check.outputs.build == 'true'
+      runs-on: ubuntu-22.04
+      # Runs upstream code: read-only, and it publishes nothing itself.
+      permissions:
+         contents: read
+      env:
+         TAG: ${{ needs.check.outputs.tag }}
+      steps:
+         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           with:
+              repository: unpoller/unpoller
+              ref: ${{ needs.check.outputs.sha }}
+              persist-credentials: false
+         # The wan3 patches live in this repo — checked out AFTER the upstream
+         # checkout, whose `git clean -ffdx` would otherwise delete `.ci`.
+         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           with:
+              ref: main
+              path: .ci
+              persist-credentials: false
+         - uses: actions/setup-go@v5
+           with:
+              go-version-file: go.mod
+              cache: false
+         # Vendored so the unifi library can be patched in place: upstream
+         # parses only wan1/wan2 (see the patch headers).
+         - name: Vendor modules and apply the wan3 patches
+           run: |
+              set -euo pipefail
+              go mod vendor
+              patch -p1 --forward < .ci/patches/unpoller/unpoller-wan3.patch
+              patch -p1 --forward -d vendor/github.com/unpoller/unifi/v6 < .ci/patches/unpoller/unifi-wan3.patch
+         # nixpkgs' ldflags; CGO_ENABLED=0 makes the binary static.
+         - name: Build release binary
+           run: |
+              CGO_ENABLED=0 go build -mod=vendor -trimpath \
+                -ldflags "-s -w -X golift.io/version.Version=${TAG#v}" \
+                -o "$RUNNER_TEMP/unpoller" .
+         - name: Smoke release binary
+           run: |
+              set -euo pipefail
+              version="$("$RUNNER_TEMP/unpoller" --version)"
+              echo "$version"
+              grep -qF -- "${TAG#v}" <<<"$version"
+              # The patched unifi struct tag must be compiled in.
+              grep -aqF 'json:"wan3"' "$RUNNER_TEMP/unpoller"
+         - name: Stage release files
+           run: |
+              set -euo pipefail
+              mkdir "$RUNNER_TEMP/release"
+              cp "$RUNNER_TEMP/unpoller" "$RUNNER_TEMP/release/unpoller-linux-x64"
+              cp LICENSE "$RUNNER_TEMP/release/"
+         - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+           with:
+              name: release-files
+              path: ${{ runner.temp }}/release/
+              if-no-files-found: error
+              retention-days: 1
+
+   # Runs after a fresh build and when the build was skipped (release already
+   # complete), so a pin left stale by an earlier failure still catches up.
+   release:
+      needs: [check, build]
+      if: >-
+         ${{ !cancelled() && !failure() && needs.check.result == 'success' && (
+           needs.check.outputs.build == 'false' || needs.build.result == 'success'
+         ) }}
+      # Ceiling for the called workflow; only its publish and commit-pin jobs
+      # take the write permission.
+      permissions:
+         contents: write
+      uses: ./.github/workflows/release-publish.yml
+      with:
+         package: unpoller
+         # `check`'s outputs only, never `build`'s: the build job runs
+         # upstream code and could set its outputs to anything.
+         tag: ${{ needs.check.outputs.tag }}
+         release_tag: ${{ needs.check.outputs.release_tag }}
+         upstream: ${{ needs.check.outputs.upstream }}
+         sha: ${{ needs.check.outputs.sha }}
+         build: ${{ needs.check.outputs.build }}
+         files: ${{ needs.check.outputs.files }}

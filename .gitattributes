@@ -1,0 +1,15 @@
+# Default: normalize text files, but do not force binary files as text.
+* text=auto eol=lf
+
+# Executed by Linux
+*.sh text eol=lf
+*.py text eol=lf
+
+# Windows-native scripts
+*.ps1 text eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Lock files are binary (machine-generated, should not be manually edited)
+*.lock -text
+flake.lock -text

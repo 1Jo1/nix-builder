@@ -1,0 +1,124 @@
+name: Build workmux binary
+
+# Builds, publishes and pins workmux-linux-x64 from raine/workmux release tags
+# as fork releases `workmux-vX.Y.Z`. `check` (release-check.yml) resolves the
+# upstream tag and commit. `build` below runs upstream code with a read-only
+# token: it builds the static musl workmux-linux-x64 with `cross`, as
+# upstream's release workflow does, smokes it, and uploads it + LICENSE as
+# the `release-files` artifact. `release` (release-publish.yml) publishes,
+# validates and pins it.
+
+on:
+   schedule:
+      # Every 3 h, staggered against build-binary.yml's :17 past 0,3,6,…
+      - cron: "47 1-23/3 * * *"
+   # Bootstraps the first release and pin when the packaging lands on main.
+   push:
+      branches: [main]
+      paths:
+         - ".github/workflows/build-workmux.yml"
+         - "nix/workmux/package-bin.nix"
+   workflow_dispatch:
+      inputs:
+         tag:
+            description: "Upstream release tag to build (empty = latest non-prerelease)"
+            type: string
+            default: ""
+         force:
+            description: "Rebuild even if the fork release already has its complete asset set"
+            type: boolean
+            default: false
+
+permissions:
+   contents: read
+
+# Queue, never cancel, if two ticks of this package overlap. One group per
+# package: GitHub keeps only one pending run per group.
+concurrency:
+   group: build-binary-workmux
+   cancel-in-progress: false
+
+jobs:
+   check:
+      uses: ./.github/workflows/release-check.yml
+      with:
+         package: workmux
+         tag: ${{ inputs.tag || '' }}
+         force: ${{ inputs.force || false }}
+
+   build:
+      name: "Build binary: workmux-linux-x64"
+      needs: check
+      if: needs.check.outputs.build == 'true'
+      runs-on: ubuntu-22.04
+      # Runs upstream code: read-only, and it publishes nothing itself.
+      permissions:
+         contents: read
+      env:
+         TARGET: x86_64-unknown-linux-musl
+      steps:
+         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           with:
+              repository: raine/workmux
+              ref: ${{ needs.check.outputs.sha }}
+              persist-credentials: false
+         # Static musl binary, built exactly as upstream's own release
+         # workflow builds its Linux asset: `cross` in its
+         # x86_64-unknown-linux-musl image. A host musl-gcc link segfaulted
+         # on `--help` (run 49432737825, v0.1.288).
+         - name: Install the Rust toolchain
+           run: rustup toolchain install stable --profile minimal --target "$TARGET"
+         - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+           with:
+              tool: cross
+         - name: Build release binary
+           run: cross +stable build --release --locked --target "$TARGET"
+         - name: Smoke release binary
+           env:
+              TAG: ${{ needs.check.outputs.tag }}
+           run: |
+              set -euo pipefail
+              bin="target/$TARGET/release/workmux"
+              home="$(mktemp -d)"
+              HOME="$home" "$bin" --help >/dev/null
+              version="$(HOME="$home" "$bin" --version)"
+              if [ "$version" != "workmux ${TAG#v}" ]; then
+                printf '::error::%s --version printed %q, expected %q\n' "$bin" "$version" "workmux ${TAG#v}"
+                exit 1
+              fi
+         - name: Stage release files
+           run: |
+              set -euo pipefail
+              mkdir "$RUNNER_TEMP/release"
+              cp "target/$TARGET/release/workmux" "$RUNNER_TEMP/release/workmux-linux-x64"
+              cp LICENSE "$RUNNER_TEMP/release/"
+         - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+           with:
+              name: release-files
+              path: ${{ runner.temp }}/release/
+              if-no-files-found: error
+              retention-days: 1
+
+   # Runs after a fresh build and when the build was skipped (release already
+   # complete), so a pin left stale by an earlier failure still catches up.
+   release:
+      needs: [check, build]
+      if: >-
+         ${{ !cancelled() && !failure() && needs.check.result == 'success' && (
+           needs.check.outputs.build == 'false' || needs.build.result == 'success'
+         ) }}
+      # Ceiling for the called workflow; only its publish and commit-pin jobs
+      # take the write permission.
+      permissions:
+         contents: write
+      uses: ./.github/workflows/release-publish.yml
+      with:
+         package: workmux
+         # `check`'s outputs only, never `build`'s: the build job runs
+         # upstream code and could set its outputs to anything.
+         tag: ${{ needs.check.outputs.tag }}
+         release_tag: ${{ needs.check.outputs.release_tag }}
+         upstream: ${{ needs.check.outputs.upstream }}
+         sha: ${{ needs.check.outputs.sha }}
+         build: ${{ needs.check.outputs.build }}
+         files: ${{ needs.check.outputs.files }}

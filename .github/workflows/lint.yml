@@ -1,0 +1,42 @@
+name: Lint
+
+# The workflows and scripts in this repo are the whole product, so they are the
+# only things with a test: actionlint over .github/workflows and the unit tests
+# of the release-pin script the pin job runs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    name: Lint workflows
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Pinned by digest (tag 1.7.12): the image ships its own shellcheck, so
+      # the bash inside the build workflow's `run:` blocks is linted too.
+      - name: actionlint
+        uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+  unit:
+    name: Pin script unit tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # The two scripts below are what this repo actually executes:
+      # nix-pin-release.ts turns a release's SHA256SUMS.txt into the SRI pin the
+      # flake consumes (a wrong hash or hex-vs-base64 mixup breaks every
+      # `nix build .#omp-bin`), and fix-dt-verdef.ts repairs DT_VERDEF after the
+      # package fixup chain patchelf runs.
+      - name: Test scripts/
+        run: bun test scripts

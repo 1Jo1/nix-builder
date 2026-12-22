@@ -1,0 +1,14 @@
+{
+	"repo": "1Jo1/nix-builder",
+	"version": "0.1.290",
+	"assets": {
+		"LICENSE": {
+			"id": 918424502,
+			"hash": "sha256-eofeVdfLhKXwF9ttqaWOSnu6VjJT6agho4S7KQD8zfM="
+		},
+		"workmux-linux-x64": {
+			"id": 918424499,
+			"hash": "sha256-GMqwkC9DlYp6bSQ9JDvHzCrOBEZseVrMZweI6qhAdzw="
+		}
+	}
+}

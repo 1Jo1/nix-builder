@@ -1,0 +1,167 @@
+name: Resolve release
+
+# Reusable first stage of every package workflow (build-binary.yml for omp,
+# build-workmux.yml, build-unpoller.yml). Resolves the upstream tag (the
+# newest non-prerelease one, or for unpoller the version its pin already
+# names) and its commit, and says whether the fork release of that tag still
+# needs a build. Runs no upstream code. Each caller then runs its own `build`
+# job and passes these outputs, and only these, to release-publish.yml.
+#
+# Fork release tags (and titles) are `<package>-v<upstream version>`:
+# `omp-vX.Y.Z`, `workmux-vX.Y.Z`, `unpoller-vX.Y.Z`.
+# Pins live in nix/<package>/release.json.
+
+on:
+   workflow_call:
+      inputs:
+         package:
+            description: "omp, workmux or unpoller"
+            required: true
+            type: string
+         tag:
+            description: "Upstream release tag to build (empty = latest non-prerelease)"
+            type: string
+            default: ""
+         force:
+            description: "Rebuild even if the fork release already has its complete asset set"
+            type: boolean
+            default: false
+      outputs:
+         tag:
+            description: Upstream tag to build
+            value: ${{ jobs.check.outputs.tag }}
+         sha:
+            description: Upstream commit of the tag
+            value: ${{ jobs.check.outputs.sha }}
+         upstream:
+            description: Upstream GitHub repo
+            value: ${{ jobs.check.outputs.upstream }}
+         release_tag:
+            description: Fork release tag
+            value: ${{ jobs.check.outputs.release_tag }}
+         files:
+            description: The package's release files, in SHA256SUMS.txt entry order
+            value: ${{ jobs.check.outputs.files }}
+         build:
+            description: "'true' when the fork release still needs a build, else 'false'"
+            value: ${{ jobs.check.outputs.build }}
+
+permissions:
+   contents: read
+
+jobs:
+   check:
+      name: Resolve upstream release
+      runs-on: ubuntu-22.04
+      outputs:
+         tag: ${{ steps.resolve.outputs.tag }}
+         sha: ${{ steps.resolve.outputs.sha }}
+         upstream: ${{ steps.resolve.outputs.upstream }}
+         release_tag: ${{ steps.resolve.outputs.release_tag }}
+         files: ${{ steps.resolve.outputs.files }}
+         build: ${{ steps.resolve.outputs.build }}
+      steps:
+         - id: resolve
+           env:
+              GH_TOKEN: ${{ github.token }}
+              PACKAGE: ${{ inputs.package }}
+              INPUT_TAG: ${{ inputs.tag }}
+              FORCE: ${{ inputs.force }}
+           run: |
+              set -euo pipefail
+              # track: `latest` follows upstream's newest release; `pinned`
+              # rebuilds the version nix/<package>/release.json names
+              # (bootstrap_tag before the first pin) and moves only through an
+              # explicit `tag` input.
+              # files: the release's assets, in SHA256SUMS.txt entry order;
+              # `publish` accepts exactly these.
+              bootstrap_tag=
+              case "$PACKAGE" in
+                omp)
+                  track=latest
+                  upstream=can1357/oh-my-pi
+                  prefix=omp-
+                  tag_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+                  files='LICENSE omp-linux-x64 THIRD-PARTY-NOTICES.txt'
+                  ;;
+                workmux)
+                  track=latest
+                  upstream=raine/workmux
+                  prefix=workmux-
+                  tag_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+                  files='LICENSE workmux-linux-x64'
+                  ;;
+                unpoller)
+                  track=pinned
+                  bootstrap_tag=v5.5.1
+                  upstream=unpoller/unpoller
+                  prefix=unpoller-
+                  tag_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+                  files='LICENSE unpoller-linux-x64'
+                  ;;
+                *)
+                  printf '::error::unknown package %q\n' "$PACKAGE"
+                  exit 1
+                  ;;
+              esac
+              read -ra required <<<"$files SHA256SUMS.txt"
+              tag="$INPUT_TAG"
+              if [ -z "$tag" ]; then
+                if [ "$track" = pinned ]; then
+                  # A missing pin (404) is the bootstrap; any other API error
+                  # fails rather than silently building the bootstrap version.
+                  if content="$(gh api "repos/$GITHUB_REPOSITORY/contents/nix/$PACKAGE/release.json?ref=main" \
+                      --jq .content 2>"$RUNNER_TEMP/pin.err")"; then
+                    tag="v$(base64 -d <<<"$content" | jq -r .version)"
+                  elif grep -q 'HTTP 404' "$RUNNER_TEMP/pin.err"; then
+                    tag="$bootstrap_tag"
+                  else
+                    cat "$RUNNER_TEMP/pin.err" >&2
+                    exit 1
+                  fi
+                else
+                  tag="$(gh api "repos/$upstream/releases/latest" --jq .tag_name)"
+                fi
+              fi
+              # The upstream tag shape; the fork tag adds the package prefix
+              # scripts/nix-pin-release.ts requires. Checked before the value
+              # reaches $GITHUB_OUTPUT or any later job.
+              if ! [[ "$tag" =~ $tag_re ]]; then
+                printf '::error::unexpected upstream tag %q\n' "$tag"
+                exit 1
+              fi
+              # The build checks out this commit, so the source cannot move
+              # between resolution and build; publish records it in the notes.
+              sha="$(gh api "repos/$upstream/commits/$tag" --jq .sha)"
+              if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::cannot resolve $tag to an upstream commit"
+                exit 1
+              fi
+              release_tag="$prefix$tag"
+              # A missing fork release (404) means build; any other API error
+              # fails rather than rebuilding or skipping blindly.
+              if names="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$release_tag" \
+                  --jq '.assets[].name' 2>"$RUNNER_TEMP/release-view.err")"; then
+                complete=true
+                for name in "${required[@]}"; do
+                  grep -qxF -- "$name" <<<"$names" || complete=false
+                done
+              elif grep -q 'HTTP 404' "$RUNNER_TEMP/release-view.err"; then
+                complete=false
+              else
+                cat "$RUNNER_TEMP/release-view.err" >&2
+                exit 1
+              fi
+              build=true
+              if [ "$FORCE" != "true" ] && [ "$complete" = "true" ]; then
+                build=false
+              fi
+              echo "upstream $upstream tag: $tag ($sha)  fork release: $release_tag  build: $build"
+              {
+                echo "tag=$tag"
+                echo "sha=$sha"
+                echo "upstream=$upstream"
+                echo "release_tag=$release_tag"
+                echo "files=$files"
+                echo "build=$build"
+              } >> "$GITHUB_OUTPUT"
