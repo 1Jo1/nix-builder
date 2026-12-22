@@ -1,0 +1,18 @@
+Parse wan3 on UDM-class gateways.
+
+Applied to the vendored github.com/unpoller/unifi/v6 (v6.3.1) inside
+the unpoller build (build-unpoller.yml's build job). The Dream
+Router 5G Max reports its 5G uplink (wwan0) under wan3; the struct only
+declares wan1/wan2 so the field is silently dropped. Companion patch:
+patches/unpoller/unpoller-wan3.patch. Drop both once upstream has Wan3.
+
+--- a/udm.go
++++ b/udm.go
+@@ -168,6 +168,7 @@
+ 	VwireTable        []interface{} `json:"vwire_table"`
+ 	Wan1              Wan           `json:"wan1"`
+ 	Wan2              Wan           `json:"wan2"`
++	Wan3              Wan           `json:"wan3"`
+ 	WifiCaps          FlexInt       `json:"wifi_caps"`
+ 	WlanNumSta        FlexInt       `json:"wlan-num_sta"` // UAP
+ 	WlangroupIDNa     string        `json:"wlangroup_id_na"`

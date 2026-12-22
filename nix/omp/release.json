@@ -1,0 +1,18 @@
+{
+	"repo": "1Jo1/nix-builder",
+	"version": "19.8.9",
+	"assets": {
+		"LICENSE": {
+			"id": 921342759,
+			"hash": "sha256-FsRfnWZ0QngfA/oZiRTMOavKpI7F7Y9kRkPlVMovv2M="
+		},
+		"omp-linux-x64": {
+			"id": 921342753,
+			"hash": "sha256-DIM8E3aoLM+U6bHA4j0c+dU/XKsUFoZO7yXRRx0Repc="
+		},
+		"THIRD-PARTY-NOTICES.txt": {
+			"id": 921342762,
+			"hash": "sha256-E4ziJYIq4WoFYIVsAX/O/xlwCAFGDJXQnugJASpk4Ls="
+		}
+	}
+}

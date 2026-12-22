@@ -1,0 +1,255 @@
+name: Publish release
+
+# Reusable last stage of every package workflow. Takes the `release-files`
+# artifact that the caller's `build` job uploaded in the same run, publishes it
+# to a fork release, validates the regenerated pin and commits it.
+#
+# Trust boundary: a job that runs upstream code never holds a write token.
+# Hosted Linux jobs have passwordless sudo, so earlier upstream code can
+# rewrite anything a later step of the same job relies on (PATH, tools,
+# files); only a separate job, a fresh VM, isolates the write token. The
+# callers' `build` jobs and `validate` below run upstream code read-only.
+#
+#   publish     (write) Never runs upstream code. Accepts exactly the package's
+#                       regular files, hashes them into SHA256SUMS.txt, uploads
+#                       them all to a fork release (created on the fork's main;
+#                       the upstream commit goes in the notes), and generates
+#                       the pin. Only omp is ever marked latest, so an untagged
+#                       `bun scripts/nix-pin-release.ts` keeps selecting omp.
+#   validate    (read)  Builds `.#<package>-bin` from that pin, whose install
+#                       check runs the release binary.
+#   commit-pin  (write) Never runs upstream code. Commits exactly the pin bytes
+#                       `publish` produced, only after `validate` passed.
+#
+# Every input MUST come from release-check.yml's outputs, never from a build
+# job or `validate` (untrusted code could set those). Write jobs restore no
+# cache and take the pin from `publish`'s job output rather than an artifact
+# any job of the run could upload. No tests, no npm publish. Concurrency
+# lives in each caller (one group per package).
+
+on:
+   workflow_call:
+      inputs:
+         package:
+            description: "omp, workmux or unpoller"
+            required: true
+            type: string
+         tag:
+            description: Upstream tag (release-check.yml output `tag`)
+            required: true
+            type: string
+         release_tag:
+            description: Fork release tag (release-check.yml output `release_tag`)
+            required: true
+            type: string
+         upstream:
+            description: Upstream repo (release-check.yml output `upstream`)
+            required: true
+            type: string
+         sha:
+            description: Upstream commit (release-check.yml output `sha`)
+            required: true
+            type: string
+         build:
+            description: "'true' if this run built release files (release-check.yml output `build`)"
+            required: true
+            type: string
+         files:
+            description: Expected release files (release-check.yml output `files`)
+            required: true
+            type: string
+
+permissions:
+   contents: read
+
+jobs:
+   publish:
+      name: Publish fork release
+      runs-on: ubuntu-22.04
+      # Write token: this job must never execute the downloaded files or
+      # anything else a build job produced.
+      permissions:
+         contents: write
+      outputs:
+         pin: ${{ steps.pin.outputs.pin }}
+         changed: ${{ steps.pin.outputs.changed }}
+         base_sha: ${{ steps.pin.outputs.base_sha }}
+      env:
+         PACKAGE: ${{ inputs.package }}
+         TAG: ${{ inputs.tag }}
+         RELEASE_TAG: ${{ inputs.release_tag }}
+         UPSTREAM: ${{ inputs.upstream }}
+         SOURCE_SHA: ${{ inputs.sha }}
+         BUILD: ${{ inputs.build }}
+         # The package's exact asset set, in SHA256SUMS.txt entry order,
+         # from release-check.yml (not a build job, runs no upstream
+         # code), so reading it keeps the trust boundary.
+         RELEASE_FILES: ${{ inputs.files }}
+         PIN_FILE: nix/${{ inputs.package }}/release.json
+         # 600 MiB; omp release binaries are ~250-285 MB.
+         MAX_BINARY_BYTES: "629145600"
+      steps:
+         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           with:
+              ref: main
+              persist-credentials: false
+         - if: env.BUILD == 'true'
+           # >= 4.1.3: earlier versions extract path-traversing entries
+           # outside `path` (GHSA-cxww-7g56-2vh6).
+           uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+           with:
+              name: release-files
+              path: ${{ runner.temp }}/release
+         - name: Verify release files and hash them
+           if: env.BUILD == 'true'
+           working-directory: ${{ runner.temp }}/release
+           run: |
+              set -euo pipefail
+              read -ra files <<<"$RELEASE_FILES"
+              expected="$(printf '%s\n' "${files[@]}" | LC_ALL=C sort)"
+              actual="$(find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
+              if [ "$actual" != "$expected" ]; then
+                echo "::error::release-files artifact must hold exactly: ${expected//$'\n'/, }"
+                exit 1
+              fi
+              for f in "${files[@]}"; do
+                if [ ! -f "$f" ] || [ -L "$f" ]; then
+                  echo "::error::$f is not a regular file"
+                  exit 1
+                fi
+                if [ "$(stat -c %s "$f")" -gt "$MAX_BINARY_BYTES" ]; then
+                  echo "::error::$f exceeds $MAX_BINARY_BYTES bytes"
+                  exit 1
+                fi
+              done
+              # `<hex>  <name>`, the format scripts/nix-pin-release.ts parses.
+              sha256sum "${files[@]}" > SHA256SUMS.txt
+              cat SHA256SUMS.txt
+         - name: Upload fork release assets
+           if: env.BUILD == 'true'
+           working-directory: ${{ runner.temp }}/release
+           env:
+              GH_TOKEN: ${{ github.token }}
+           run: |
+              set -euo pipefail
+              read -ra files <<<"$RELEASE_FILES"
+              # The tag is NOT mirrored at the upstream commit: that push
+              # carries every upstream commit the fork lacks, and GITHUB_TOKEN
+              # cannot push commits touching .github/workflows/ (it never has
+              # the `workflows` scope). Upstream merges of branches older than a
+              # workflow change trip that check even though the tag's tree is
+              # unchanged (run 37517798947, v18.6.3). Tagging main pushes no
+              # commits; provenance lives in the notes below.
+              if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                create_args=()
+                # Only omp may be `latest`: the untagged pin script reads it.
+                if [ "$PACKAGE" != omp ]; then create_args+=(--latest=false); fi
+                run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+                notes="Fork build of https://github.com/$UPSTREAM/releases/tag/$TAG (source $SOURCE_SHA) — linux-x64 only. Run: $run_url"
+                gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target main --title "$RELEASE_TAG" \
+                  "${create_args[@]}" --notes "$notes"
+              fi
+              gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber \
+                "${files[@]}" SHA256SUMS.txt
+         # Upstream code in the `build` jobs can write this branch's Actions
+         # cache; setup-bun restores its binary from there unless told not to.
+         - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+           with:
+              bun-version: "1.5.0"
+              no-cache: true
+         - id: pin
+           name: Generate the release pin
+           env:
+              # Private repo: the pin script lists the release and reads
+              # SHA256SUMS.txt through the API.
+              GITHUB_TOKEN: ${{ github.token }}
+              OMP_REPO: ${{ github.repository }}
+           run: |
+              set -euo pipefail
+              bun scripts/nix-pin-release.ts "$RELEASE_TAG"
+              # Staged so a first, still untracked pin counts as a change.
+              git add -- "$PIN_FILE"
+              if git diff --cached --quiet -- "$PIN_FILE"; then
+                echo "$PIN_FILE already pins $RELEASE_TAG"
+                changed=false
+              else
+                changed=true
+              fi
+              {
+                echo "changed=$changed"
+                echo "base_sha=$(git rev-parse HEAD)"
+                echo "pin=$(base64 -w0 "$PIN_FILE")"
+              } >> "$GITHUB_OUTPUT"
+
+   validate:
+      name: Build and smoke-test the pinned package
+      needs: publish
+      if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.changed == 'true' }}
+      runs-on: ubuntu-22.04
+      # Runs the release binary (package install checks): read-only.
+      permissions:
+         contents: read
+      env:
+         # Private repo: fetch-release-asset.nix's fixed-output fetch reads
+         # GITHUB_TOKEN; single-user Nix makes that this job's environment.
+         GITHUB_TOKEN: ${{ github.token }}
+         PACKAGE: ${{ inputs.package }}
+         PIN_FILE: nix/${{ inputs.package }}/release.json
+      steps:
+         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           with:
+              ref: ${{ needs.publish.outputs.base_sha }}
+              persist-credentials: false
+         - name: Apply the proposed pin
+           env:
+              PIN: ${{ needs.publish.outputs.pin }}
+           run: |
+              set -euo pipefail
+              printf '%s' "$PIN" | base64 -d > "$PIN_FILE"
+         - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+           with:
+              install_options: --no-daemon
+              extra_nix_config: |
+                 accept-flake-config = true
+         # `path:.`, not `.`: Nix's libgit2 cannot open this repo's SHA-256
+         # object format.
+         - run: nix build --no-link --print-build-logs "path:.#${PACKAGE}-bin"
+
+   # Commits made with GITHUB_TOKEN start no workflows, so `validate` above is
+   # the only check of a new pin. If the push is rejected, the next scheduled
+   # run re-pins the already published release (or run
+   # `bun scripts/nix-pin-release.ts <fork-tag>` locally and commit).
+   commit-pin:
+      name: Commit the validated pin
+      needs: [publish, validate]
+      if: ${{ !cancelled() && needs.publish.result == 'success' && needs.validate.result == 'success' }}
+      runs-on: ubuntu-22.04
+      # Write token: commits only the bytes `publish` produced; nothing from
+      # the validate runner is trusted.
+      permissions:
+         contents: write
+      steps:
+         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           with:
+              # Same tree `validate` built; the push below fails rather than
+              # overwrite if main has moved since.
+              ref: ${{ needs.publish.outputs.base_sha }}
+         - name: Commit and push the pin
+           env:
+              PIN: ${{ needs.publish.outputs.pin }}
+              RELEASE_TAG: ${{ inputs.release_tag }}
+              PIN_FILE: nix/${{ inputs.package }}/release.json
+           run: |
+              set -euo pipefail
+              printf '%s' "$PIN" | base64 -d > "$PIN_FILE"
+              git add -- "$PIN_FILE"
+              status="$(git status --porcelain)"
+              if [ "$status" != "A  $PIN_FILE" ] && [ "$status" != "M  $PIN_FILE" ]; then
+                echo "::error::expected $PIN_FILE to be the only change"
+                git status --porcelain
+                exit 1
+              fi
+              git -c user.name="github-actions[bot]" \
+                  -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                  commit -m "chore(nix): pin release $RELEASE_TAG" -- "$PIN_FILE"
+              git push origin HEAD:main

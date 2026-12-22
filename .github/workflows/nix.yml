@@ -1,0 +1,80 @@
+name: OMP Nix
+
+# Evaluates the prebuilt-only flake in this repo: the pins in
+# nix/<package>/release.json are the sole package sources, so this only has to
+# prove that the flake still evaluates and that `.#omp-bin` (and, once pinned,
+# `.#workmux-bin` and `.#unpoller-bin`) still build and run from the pinned
+# release assets. Systems without a pinned asset expose no package (see
+# flake.nix).
+#
+# Every flake reference is `path:.`, never `.`: this repo uses the SHA-256
+# object format, which Nix's libgit2 cannot open; `path:` reads the plain files.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/nix.yml"
+      - ".github/actions/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "nix/**"
+      - "scripts/**"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/nix.yml"
+      - ".github/actions/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "nix/**"
+      - "scripts/**"
+  workflow_dispatch:
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    name: Evaluate flake
+    runs-on: ubuntu-22.04
+    env:
+      # Private repo: fetch-release-asset.nix's fixed-output fetch reads
+      # GITHUB_TOKEN from the build environment; --no-daemon makes that this
+      # job's env.
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          install_options: --no-daemon
+          extra_nix_config: |
+            accept-flake-config = true
+      # Every supported system evaluates: platforms without a pinned asset
+      # expose no package at all, so this still catches an output only one
+      # platform would reach. `checks` covers the module evaluation against
+      # packages.default on the systems that do have the asset.
+      - name: Evaluate the flake
+        run: nix flake check path:. --all-systems --no-build --show-trace
+      - name: Build and smoke-test the prebuilt package
+        run: |
+          set -euo pipefail
+          out="$(nix build --no-link --print-out-paths --print-build-logs --show-trace path:.#omp-bin)"
+          "$out/bin/omp" --version
+      # No workmux outputs exist until CI has committed its first pin.
+      - name: Build and smoke-test the prebuilt workmux package
+        if: hashFiles('nix/workmux/release.json') != ''
+        run: |
+          set -euo pipefail
+          nix build --no-link --print-build-logs --show-trace path:.#workmux-bin
+          nix run path:.#workmux -- --version
+      # The same for unpoller.
+      - name: Build and smoke-test the prebuilt unpoller package
+        if: hashFiles('nix/unpoller/release.json') != ''
+        run: |
+          set -euo pipefail
+          nix build --no-link --print-build-logs --show-trace path:.#unpoller-bin
+          nix run path:.#unpoller -- --version
