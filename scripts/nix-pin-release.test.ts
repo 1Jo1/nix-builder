@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { parseReleasePin, parseReleaseTag, renderReleasePin } from "./nix-pin-release";
 
 // SHA256SUMS.txt as written by scripts/ci-release-checksums.ts: `<hex>  <name>`,
-// sorted by name. The fork's build-binary.yml ships exactly this set (linux-x64
+// sorted by name. The fork's build-omp.yml ships exactly this set (linux-x64
 // only). The omp-linux-x64 digest is the real v18.4.8 one.
 const SUMS = [
 	"0000000000000000000000000000000000000000000000000000000000000001  LICENSE",
