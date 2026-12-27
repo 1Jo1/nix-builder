@@ -1,5 +1,5 @@
 # Prebuilt OMP from the GitHub Release pinned in ./release.json — this fork's
-# own release (built by .github/workflows/build-binary.yml), not upstream's.
+# own release (built by .github/workflows/build-omp.yml), not upstream's.
 # Applies the same NixOS runtime fixups as upstream's from-source build
 # (can1357/oh-my-pi's nix/package.nix, which this repo does not carry) —
 # interpreter/RPATH, libstdc++ preload, OMP_NATIVE_LIBRARY_PATH wrapper,

@@ -1,6 +1,6 @@
 name: Resolve release
 
-# Reusable first stage of every package workflow (build-binary.yml for omp,
+# Reusable first stage of every package workflow (build-omp.yml,
 # build-workmux.yml, build-unpoller.yml). Resolves the upstream tag (the
 # newest stable one that has been public for MIN_AGE_DAYS and is not older
 # than the pin, or for unpoller the version its pin already names) and its

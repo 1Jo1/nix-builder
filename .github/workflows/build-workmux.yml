@@ -11,7 +11,7 @@ name: Build workmux binary
 
 on:
    schedule:
-      # Every 3 h, staggered against build-binary.yml's :17 past 0,3,6,…
+      # Every 3 h, staggered against build-omp.yml's :17 past 0,3,6,…
       - cron: "47 1-23/3 * * *"
    # Bootstraps the first release and pin when the packaging lands on main.
    push:

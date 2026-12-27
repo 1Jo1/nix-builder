@@ -1,4 +1,4 @@
-name: Build linux-x64 binary
+name: Build omp binary
 
 # Builds, publishes and pins omp-linux-x64 from can1357/oh-my-pi release tags
 # as fork releases `omp-vX.Y.Z` (`-rN` for a rebuild). `check`
