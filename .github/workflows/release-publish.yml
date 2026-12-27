@@ -235,8 +235,13 @@ jobs:
          - run: nix build --no-link --print-build-logs "path:.#${PACKAGE}-bin"
 
    # Commits made with GITHUB_TOKEN start no workflows, so `validate` above is
-   # the only check of a new pin. If the push is rejected, the next scheduled
-   # run re-pins the already published release (or run
+   # the only check of a new pin. Committing through GitHub's GraphQL
+   # `createCommitOnBranch` mutation lets GitHub sign the commit so it satisfies
+   # main's required-signatures rule (a local `git commit` + `git push` with
+   # GITHUB_TOKEN is unsigned and rejected with GH013). Passing `base_sha` as
+   # `expectedHeadOid` keeps the same race protection as a fast-forward push: if
+   # main has moved since `validate`, the mutation is rejected and the next
+   # scheduled run re-pins the already published release (or run
    # `bun scripts/nix-pin-release.ts <fork-tag>` locally and commit).
    commit-pin:
       name: Commit the validated pin
@@ -248,27 +253,46 @@ jobs:
       permissions:
          contents: write
       steps:
-         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-           with:
-              # Same tree `validate` built; the push below fails rather than
-              # overwrite if main has moved since.
-              ref: ${{ needs.publish.outputs.base_sha }}
-         - name: Commit and push the pin
+         - name: Commit the pin via GitHub API
            env:
+              GH_TOKEN: ${{ github.token }}
+              BASE_SHA: ${{ needs.publish.outputs.base_sha }}
               PIN: ${{ needs.publish.outputs.pin }}
               RELEASE_TAG: ${{ inputs.release_tag }}
               PIN_FILE: nix/${{ inputs.package }}/release.json
            run: |
               set -euo pipefail
-              printf '%s' "$PIN" | base64 -d > "$PIN_FILE"
-              git add -- "$PIN_FILE"
-              status="$(git status --porcelain)"
-              if [ "$status" != "A  $PIN_FILE" ] && [ "$status" != "M  $PIN_FILE" ]; then
-                echo "::error::expected $PIN_FILE to be the only change"
-                git status --porcelain
+              if [ -z "$PIN" ]; then
+                echo "::error::empty pin payload"
                 exit 1
               fi
-              git -c user.name="github-actions[bot]" \
-                  -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-                  commit -m "chore(nix): pin release $RELEASE_TAG" -- "$PIN_FILE"
-              git push origin HEAD:main
+              jq -n \
+                --arg repo "$GITHUB_REPOSITORY" \
+                --arg branch "main" \
+                --arg head "$BASE_SHA" \
+                --arg headline "chore(nix): pin release $RELEASE_TAG" \
+                --arg path "$PIN_FILE" \
+                --arg contents "$PIN" \
+                '{
+                  query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }",
+                  variables: {
+                    input: {
+                      branch: {
+                        repositoryNameWithOwner: $repo,
+                        branchName: $branch
+                      },
+                      expectedHeadOid: $head,
+                      message: {
+                        headline: $headline
+                      },
+                      fileChanges: {
+                        additions: [
+                          {
+                            path: $path,
+                            contents: $contents
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }' | gh api graphql --input - --jq '.data.createCommitOnBranch.commit | "\(.oid) \(.url)"'
