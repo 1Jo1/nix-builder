@@ -1,19 +1,19 @@
 {
 	"repo": "1Jo1/nix-builder",
-	"tag": "omp-v19.8.15",
-	"version": "19.8.15",
+	"tag": "omp-v19.8.16",
+	"version": "19.8.16",
 	"assets": {
 		"LICENSE": {
-			"id": 973086611,
+			"id": 979388005,
 			"hash": "sha256-FsRfnWZ0QngfA/oZiRTMOavKpI7F7Y9kRkPlVMovv2M="
 		},
 		"omp-linux-x64": {
-			"id": 973086612,
-			"hash": "sha256-jkuTN04aZGI9JYlz0BFPuvwOFBVptAsm75QefhrU8wk="
+			"id": 979388006,
+			"hash": "sha256-/8RE/er8adx/Tj9GRFcqwkogetyyjiIg6hJGMm1ugng="
 		},
 		"THIRD-PARTY-NOTICES.txt": {
-			"id": 973086613,
-			"hash": "sha256-E4ziJYIq4WoFYIVsAX/O/xlwCAFGDJXQnugJASpk4Ls="
+			"id": 979387999,
+			"hash": "sha256-QJXB1J+ecjue8XuwtXN+N5nLL4AN7tjuR5d4XHWwG/E="
 		}
 	}
 }
