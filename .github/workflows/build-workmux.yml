@@ -3,7 +3,7 @@ name: Build workmux binary
 # Builds, publishes and pins workmux-linux-x64 from raine/workmux release tags
 # as fork releases `workmux-vX.Y.Z` (`-rN` for a rebuild). `check`
 # (release-check.yml) resolves the upstream tag, once it has been public for
-# 3 days, and its commit. `build` below runs upstream code with a read-only
+# 2 days, and its commit. `build` below runs upstream code with a read-only
 # token: it builds the static musl workmux-linux-x64 with `cross`, as
 # upstream's release workflow does, smokes it, and uploads it + LICENSE as
 # the `release-files` artifact. `release` (release-publish.yml) publishes,
@@ -22,7 +22,7 @@ on:
    workflow_dispatch:
       inputs:
          tag:
-            description: "Upstream release tag to build (empty = newest stable release at least 3 days old, never older than the pin)"
+            description: "Upstream release tag to build (empty = newest stable release at least 2 days old, never older than the pin)"
             type: string
             default: ""
          force:

@@ -3,7 +3,7 @@ name: Build omp binary
 # Builds, publishes and pins omp-linux-x64 from can1357/oh-my-pi release tags
 # as fork releases `omp-vX.Y.Z` (`-rN` for a rebuild). `check`
 # (release-check.yml) resolves the upstream tag, once it has been public for
-# 3 days, and its commit. `build` below runs upstream code with a read-only
+# 2 days, and its commit. `build` below runs upstream code with a read-only
 # token: it builds the linux-x64 native addon(s) with `bazelisk build`,
 # installs them through `bazel-natives.ts --source` (both as upstream's CI
 # does), compiles the binary the way upstream's `release_binary` does, smokes
@@ -22,7 +22,7 @@ on:
    workflow_dispatch:
       inputs:
          tag:
-            description: "Upstream release tag to build (empty = newest stable release at least 3 days old, never older than the pin)"
+            description: "Upstream release tag to build (empty = newest stable release at least 2 days old, never older than the pin)"
             type: string
             default: ""
          force:

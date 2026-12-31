@@ -21,7 +21,7 @@ on:
             required: true
             type: string
          tag:
-            description: "Upstream release tag to build (empty = newest stable release at least 3 days old, never older than the pin)"
+            description: "Upstream release tag to build (empty = newest stable release at least 2 days old, never older than the pin)"
             type: string
             default: ""
          force:
@@ -69,7 +69,7 @@ jobs:
               PACKAGE: ${{ inputs.package }}
               INPUT_TAG: ${{ inputs.tag }}
               FORCE: ${{ inputs.force }}
-              MIN_AGE_DAYS: "3"
+              MIN_AGE_DAYS: "2"
            run: |
               set -euo pipefail
               # track: `latest` follows upstream's releases; `pinned`
